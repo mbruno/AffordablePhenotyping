@@ -1,0 +1,263 @@
+# -*- coding: utf-8 -*-
+"""
+Created on Sat Jun 29 23:53:25 2024
+
+@author: UPLA-HP-445-G8
+"""
+
+#import os
+import time
+import subprocess
+from picamera2 import Picamera2 #, Preview
+from datetime import datetime
+import numpy as np
+import cv2
+import requests
+# Import libraries
+from plantcv import plantcv as pcv 
+from plantcv.parallel import WorkflowInputs
+
+
+#dir_path = os.path.dirname(os.path.realpath(__file__))
+timestamp = datetime.now().isoformat()
+#filename = dir_path + f"/image/Exposure10ms{timestamp}.jpg"
+filename = f"./image/Exposure10ms{timestamp}.jpg"
+rclone_command = ["/usr/bin/rclone", "move", filename, "gdrive:agrh2info_unap_iquique"]
+#rclone_command = ["/usr/bin/rclone", "copy", filename, "gdrive:agrh2info_valpo_recreo"]
+
+    
+    
+try:
+    
+    # Crear un objeto, camara, que se utiliza para hacer referencia
+    # al modulo Picamera2 y controlar la camara.
+    with Picamera2() as camara:
+        camara.camera_properties
+# =============================================================================
+#            camara.resolution = (4056,3040)
+#            camara.framerate = Fraction(1, 2)
+#            camara.iso = 1
+#            camara.exposure_mode = 'off'
+#            camara.awb_mode = 'off'
+#            camara.awb_gains = (1.8,1.8)
+# The --gain argument specifies the analogue system gain to use for the capture. 
+# You can deduce ISO from that by multiplying the value by 100. 
+# So --gain 1 would give an ISO equivalent of 100. 
+#            camara.awb_gains = (3.3,1.5) #### Fixed Gain settings (R,B)
+#            self.camera.shutter_speed = 2500
+# =============================================================================
+
+        # Capturar un solo fotograma de camara desde 
+        # una camara Raspberry Pi HQ con su resolucion maxima de 4056x3040px
+
+        camara_config = camara.create_still_configuration({"size":(4056, 3040)})
+        camara.configure(camara_config)
+                
+        # y un tiempo de exposicion fijo de 10.0ms (que parece ser
+        # el tiempo de exposicion minimo del que es capaz el sensor IMX477)
+        # y una ganancia analogica fija de 1.0.
+        #camara.set_controls({"ExposureTime": 114, "AnalogueGain": 1})
+
+        camara.set_controls({"ExposureTime": 10000, "AnalogueGain": 1.0})
+        camara.start()
+            
+        # La imagen resultante se guarda en Exposure10ms.
+        #camara.capture_file("Exposure10ms.png")
+        #camara.capture_file('/home/olmue/agrh2info/image/Exposure10ms%s.png' % timestamp)
+
+        #camara.capture_file(dir_path + '/image/Exposure10ms%s.png' % timestamp)
+
+        #time.sleep(1)
+        #array = camara.capture_array("main")
+        
+        # TODO Do something with array
+        #print(array.shape)            
+        
+        # #output = output.reshape(3040, 4064, 3)
+        # output = array.reshape(3040, 4064, 3)
+        # output = output[:3040, :4054, :]
+        
+        #cv2.imwrite('./image/temp.png', array)
+
+        camara.capture_file(filename)
+        print(camara.capture_metadata())
+# =============================================================================
+        subprocess.run(rclone_command, stdout = subprocess.PIPE, stderr = subprocess.PIPE)
+        print(timestamp + " --> Imagen movida a Google Drive")
+
+        camara.stop()
+
+# =============================================================================
+#         ################
+#         #
+#         # PROCESS IMAGE
+#         #
+#         ################
+# =============================================================================
+        
+        # Input/output options
+        args = WorkflowInputs(
+            images = ["arabidopsis_tray.jpg"],    
+            names = "image1",
+            result = "iquique_results",
+            outdir = ".",
+            writeimg = True,
+            debug = "plot",
+            sample_label = "genotype"
+            )
+        
+        # Set debug to the global parameter 
+        pcv.params.debug = args.debug
+        
+        # Set plotting size (default = 100)
+        pcv.params.dpi = 100
+
+        # Increase text size and thickness to make labels clearer
+        # (size may need to be altered based on original image size)
+        pcv.params.text_size = 10
+        pcv.params.text_thickness = 20        
+
+        # ## Read the input image
+        # Inputs:
+        #   filename = Image file to be read in 
+        #   mode     = How to read in the image; either 'native' (default), 
+        #              'rgb', 'gray', 'csv', or 'envi'
+        img, path, filename = pcv.readimage(filename = args.image1)
+
+
+        # # Section 2: Segmenting plant from background and identifying plant object(s)
+        # 
+        
+        # ## Visualize colorspaces
+        # 
+        # The visualization tool converts the color image into HSV and LAB colorspaces
+        # and displays the grayscale channels in a matrix so that they can be
+        # visualized simultaneously. The idea is to select a channel that maximizes
+        # the difference between the plant and the background pixels.
+        
+        # Inputs:
+        #   rbg_img = original image
+        #   original_img = whether to includ the RGB image in the display: 
+        #                  True (default) or False
+        colorspaces = pcv.visualize.colorspaces(rgb_img = img, original_img = False)
+
+
+        # ## Convert the color image to grayscale
+        # 
+        # Converts the input color image into the LAB colorspace
+        # and returns the A (green-magenta) channel as a grayscale
+        # image.
+
+        # Inputs:
+        #   rbg_img = original image
+        #   channel = desired colorspace ('l', 'a', or 'b')
+        a = pcv.rgb2gray_lab(rgb_img = img, channel = 'a')
+        
+        
+        # ## Visualize the distribution of grayscale values
+        # 
+        # A histogram can be used to visualize the distribution of values
+        # in an image. The histogram can aid in the selection of a
+        # threshold value. This is NOT helpful in parallel, only while building a workflow. 
+        # 
+        # For this image, the large peak between 100-140 are from the
+        # brighter background pixels. The smaller peak between 80-90
+        # are the darker plant pixels.
+        
+        hist = pcv.visualize.histogram(img = a, bins = 25)
+        
+        
+        # ## Threshold the grayscale image
+        # 
+        # Use a threshold function (binary in this case) to segment the grayscale
+        # image into plant (white) and background (black) pixels. Using the
+        # histogram above, a threshold point between 90-110 will segment the
+        # plant and background peaks. Because the plants are the darker pixels
+        # in this image, use `object_type="dark"` to do an inverse threshold.
+
+        a_thresh = pcv.threshold.binary(gray_img = a, threshold = 100, object_type = 'dark')
+        
+        
+        # ## Remove small background noise
+        # 
+        # Thresholding mostly labeled plant pixels white but also labeled
+        # small regions of the background white. The fill function removes
+        # "salt" noise from the background by filtering white regions by size.
+        
+        a_fill = pcv.fill(bin_img = a_thresh, size = 200)
+        
+        
+        # # Section 3: Define a region of interest for each plant
+        # 
+        # Use the automatic grid detection tool to define a region of interest (ROI) for each pot
+        # in the tray. Each ROI will be associated with a plant later. The ROIs
+        # do not need to completely contain a whole plant but must only overlap a
+        # single plant each.
+        
+        rois = pcv.roi.auto_grid(mask = a_fill, nrows = 4, ncols = 5, img = img)
+        
+        
+        # # Section 4: Create a labeled mask 
+        # In order to measure each plant separately, rather than as one object of 
+        # disconnected blobs, we must create a labeled masked where each plant has a 
+        # specific pixel value even in the case of disconnected leaves in the binary mask. 
+        # 
+        # 
+        
+        # Create a labeled mask, this function works very similarly to the roi.filter step above 
+        labeled_mask, num_plants = pcv.create_labels(mask = a_fill, rois = rois, roi_type = "partial")
+        
+        
+        # # Section 5: Measure each plant
+        # 
+        
+        shape_img = pcv.analyze.size(img = img, labeled_mask = labeled_mask, n_labels = 20)
+        
+        shape_img = pcv.analyze.color(rgb_img = img, labeled_mask = labeled_mask, n_labels = 20, colorspaces="HSV")
+        
+        
+        # ## Save the results
+        # 
+        # During analysis, measurements are stored in the background in the `outputs` class.
+        # 
+        # This example includes image analysis for 'area', 'convex_hull_area', 'solidity', 'perimeter', 'width', 'height', 'longest_path', 'center_of_mass, 'convex_hull_vertices', 'object_in_frame', 'ellipse_center', 'ellipse_major_axis', 'ellipse_minor_axis', 'ellipse_angle', 'ellipse_eccentricity' while using `pcv.analyze.size`. Plus we have color trait information also! 
+        # 
+        
+        pcv.outputs.save_results(filename = args.result)
+            
+except Exception as e:
+    print("except: "+str(e))
+
+# =============================================================================
+#         if mean_green is not None:
+#             mean_green_str = f"{mean_green.tolist()}"
+#             data_green = {"timestamp": timestamp, "verde": mean_green_str}
+#             url_green = "https://appcilab.upla.cl/agrh2info/web/api/data_stream/b80cb1a3-c416-4b9f-8e9d-c9945c9ead75/data"
+#             headers = {"Content-Type": "application/json"}
+#             try:
+#                 response_green = requests.post(url_green, json=data_green, headers=headers)
+#                 print(f"Estado de la solicitud (verde): {response_green.status_code}")
+#             except requests.RequestException as e:
+#                 print(f"Error al enviar los datos (verde): {e}")
+#         else:
+#             print("No se detectaron pixeles verdes en la imagen.")
+#         
+#         data_leaf_area = {"timestamp": timestamp, "areaFoliar": leaf_area}
+#         url_leaf_area = "https://appcilab.upla.cl/agrh2info/web/api/data_stream/732ed288-fa76-4bc5-8075-c8a719c47e1b/data"
+#         try:
+#             response_leaf_area = requests.post(url_leaf_area, json=data_leaf_area, headers=headers)
+#             print(f"Estado de la solicitud (area foliar): {response_leaf_area.status_code}")
+#         except requests.RequestException as e:
+#             print(f"Error al enviar los datos (area foliar): {e}")
+# 
+#         
+#         cv2.imwrite(filename, frame)
+#         print(f"Imagen capturada: {filename}")
+#         
+#     else:
+#         print("Error al capturar la imagen.")
+# 
+# if __name__ == "__main__":
+#     capture_image_and_upload()
+# 
+# =============================================================================
